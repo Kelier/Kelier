@@ -98,6 +98,8 @@ void main(){
             gl.attachShader(pr, sh);
         }
         gl.linkProgram(pr);
+        if (!gl.getProgramParameter(pr, gl.LINK_STATUS))
+            throw Error('特效程序加载失败');
         gl.useProgram(pr);
         const pos = gl.getAttribLocation(pr, 'p');
         gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -119,16 +121,70 @@ void main(){
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         };
     }
-    const paint = createPainter();
+    const main = document.querySelector('main');
+    const nativeMode = document.querySelector('#native');
+    const message = document.querySelector('#status');
+    let interactive = false;
+    let paint;
+    /** 普通播放始终使用同一个视频，切换时保留音量和进度 */
+    function setMode(enabled) {
+        interactive = enabled;
+        main.classList.toggle('interactive', enabled);
+        movie.controls = !enabled;
+        canvas.classList.remove('active');
+        nativeMode.textContent = enabled ? '普通播放' : '交互播放';
+        pressed = false;
+        level = 0;
+        burst = 0;
+    }
+    /** 特效初始化或渲染异常时，仍可使用原生播放控件 */
+    function fallback() {
+        setMode(false);
+        nativeMode.hidden = true;
+        message.textContent = '已切换为普通播放。';
+    }
+    try {
+        paint = createPainter();
+        nativeMode.hidden = false;
+        setMode(true);
+    }
+    catch {
+        fallback();
+    }
+    nativeMode.onclick = () => setMode(!interactive);
+    movie.addEventListener('error', () => {
+        fallback();
+        message.textContent = '视频加载失败，可从 GitHub 下载 MP4。';
+    });
+    movie.addEventListener('playing', () => {
+        live = true;
+        go.hidden = true;
+        play.textContent = '暂停';
+        message.textContent = '';
+    });
+    movie.addEventListener('pause', () => { play.textContent = '播放'; });
+    if (movie.error) {
+        fallback();
+        message.textContent = '视频加载失败，可从 GitHub 下载 MP4。';
+    }
     /** 更新播放位置，暂停时仍允许操纵静帧 */
     function tick(ms) {
         cx += (x - cx) * .26;
         cy += (y - cy) * .26;
         level += ((pressed || ms < burst ? 1 : 0) - level) * .18;
-        if (live && movie.readyState >= 2)
-            paint(movie, ms / 1000);
-        else if (poster.naturalWidth)
-            paint(poster, ms / 1000);
+        // 常规播放由浏览器直接显示，仅在触发特效时叠加画布。
+        const effectSource = live && movie.readyState >= 2 ? movie : poster.naturalWidth ? poster : null;
+        if (interactive && level > .001 && paint && effectSource) {
+            try {
+                paint(effectSource, ms / 1000);
+                canvas.classList.add('active');
+            }
+            catch {
+                fallback();
+            }
+        }
+        else
+            canvas.classList.remove('active');
         if (live && !movie.seeking)
             bar.value = String(movie.currentTime);
         const panel = STARTS.filter(start => movie.currentTime >= start).length - 1;
@@ -148,10 +204,14 @@ void main(){
     /** 切换有声播放 */
     async function toggle() {
         if (movie.paused) {
-            await movie.play();
-            live = true;
-            go.hidden = true;
-            play.textContent = '暂停';
+            message.textContent = '正在载入…';
+            try {
+                await movie.play();
+            }
+            catch {
+                setMode(false);
+                message.textContent = '请尝试普通播放，或从 GitHub 下载 MP4。';
+            }
         }
         else {
             movie.pause();
@@ -182,7 +242,7 @@ void main(){
     canvas.onpointermove = move;
     canvas.onlostpointercapture = () => { pressed = false; };
     document.onkeydown = async (e) => {
-        if (e.repeat || e.metaKey || e.ctrlKey || e.altKey)
+        if (!interactive || e.repeat || e.metaKey || e.ctrlKey || e.altKey)
             return;
         if (e.code === 'Enter' && document.activeElement instanceof HTMLButtonElement)
             return;
@@ -193,8 +253,5 @@ void main(){
         if (['1', '2', '3'].includes(e.key))
             mode(Number(e.key) - 1);
     };
-    document.addEventListener('DOMContentLoaded', () => {
-        movie.src = 'assets/mono.mp4';
-        requestAnimationFrame(tick);
-    });
+    requestAnimationFrame(tick);
 })();
